@@ -1,5 +1,6 @@
 """
-主窗口：支持奇门遁甲和梅花易数，流式AI分析，对话式追问，并排显示
+主窗口：支持奇门遁甲、梅花易数、塔罗牌、小六壬、八字四柱五种术数，
+流式 AI 分析，对话式追问，并排显示
 """
 import sys
 import time
@@ -23,13 +24,21 @@ from core.meihua.paipan import build_full_gua
 from .meihua_view import MeihuaView
 
 # 塔罗牌
-from core.tarot.draw import draw_three_cards
+from core.tarot.draw import draw_spread, SPREADS
 from .tarot_view import TarotView
+
+# 小六壬
+from core.liuren.xiaoliuren import qike_by_time, qike_by_numbers
+from .liuren_view import LiurenView
+
+# 八字四柱
+from core.bazi.bazi import paipan as bazi_paipan
+from .bazi_view import BaziView
 
 # LLM
 from core.llm.analyzer import (
     analyze_qimen_stream, analyze_meihua_stream, analyze_tarot_stream,
-    load_config
+    analyze_liuren_stream, analyze_bazi_stream, load_config
 )
 
 from .input_dialog import InputDialog
@@ -63,9 +72,14 @@ class TarotWorker(QThread):
     # 导致 run() 返回时再触发一次回调（重复执行）。
     draw_ready = Signal(list)
     error = Signal(str)
+
+    def __init__(self, spread_name: str):
+        super().__init__()
+        self.spread_name = spread_name
+
     def run(self):
         try:
-            drawn = draw_three_cards()
+            drawn = draw_spread(self.spread_name)
             self.draw_ready.emit(drawn)
         except Exception as e:
             self.error.emit(str(e))
@@ -103,6 +117,20 @@ class AnalysisWorker(QThread):
                 )
             elif self.method == 'tarot':
                 generator = analyze_tarot_stream(
+                    self.data, self.matter, self.location,
+                    self.api_key, self.base_url, self.model,
+                    chat_history=self.chat_history,
+                    is_followup=self.is_followup
+                )
+            elif self.method == 'liuren':
+                generator = analyze_liuren_stream(
+                    self.data, self.matter, self.location,
+                    self.api_key, self.base_url, self.model,
+                    chat_history=self.chat_history,
+                    is_followup=self.is_followup
+                )
+            elif self.method == 'bazi':
+                generator = analyze_bazi_stream(
                     self.data, self.matter, self.location,
                     self.api_key, self.base_url, self.model,
                     chat_history=self.chat_history,
@@ -301,7 +329,7 @@ class ChatPanel(QWidget):
         input_layout.setContentsMargins(6, 6, 6, 6)
         input_layout.setSpacing(4)
 
-        hint = QLabel("输入追问，按 Enter 发送，Shift+Enter 换行")
+        hint = QLabel("输入追问，按 Enter 或点击「发送」")
         hint.setStyleSheet("color: #888; font-size: 10px;")
         input_layout.addWidget(hint)
 
@@ -314,6 +342,7 @@ class ChatPanel(QWidget):
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(0, 0, 0, 0)
         self.send_btn = QPushButton("发送")
+        self.send_btn.setEnabled(False)  # 输入为空时不可发送
         self.send_btn.clicked.connect(self._on_send)
         self.send_btn.setStyleSheet(
             "QPushButton { background: #2e7d32; color: white; "
@@ -432,6 +461,16 @@ class MainWindow(QMainWindow):
         tarot_menu.addAction(self.tarot_action)
         self.tarot_action.triggered.connect(self.on_tarot_start)
 
+        liuren_menu = menubar.addMenu("小六壬")
+        self.liuren_action = QAction("开始起课...", self)
+        liuren_menu.addAction(self.liuren_action)
+        self.liuren_action.triggered.connect(self.on_liuren_start)
+
+        bazi_menu = menubar.addMenu("八字四柱")
+        self.bazi_action = QAction("开始排盘...", self)
+        bazi_menu.addAction(self.bazi_action)
+        self.bazi_action.triggered.connect(self.on_bazi_start)
+
         settings_menu = menubar.addMenu("设置")
         self.llm_settings_action = QAction("LLM API 设置...", self)
         settings_menu.addAction(self.llm_settings_action)
@@ -486,6 +525,18 @@ class MainWindow(QMainWindow):
         btn_tarot.setFont(QFont("SimHei", 14))
         btn_tarot.clicked.connect(self.on_tarot_start)
         welcome_layout.addWidget(btn_tarot, alignment=Qt.AlignCenter)
+
+        btn_liuren = QPushButton("🧭 小六壬")
+        btn_liuren.setFixedSize(200, 60)
+        btn_liuren.setFont(QFont("SimHei", 14))
+        btn_liuren.clicked.connect(self.on_liuren_start)
+        welcome_layout.addWidget(btn_liuren, alignment=Qt.AlignCenter)
+
+        btn_bazi = QPushButton("📜 八字四柱")
+        btn_bazi.setFixedSize(200, 60)
+        btn_bazi.setFont(QFont("SimHei", 14))
+        btn_bazi.clicked.connect(self.on_bazi_start)
+        welcome_layout.addWidget(btn_bazi, alignment=Qt.AlignCenter)
 
         btn_settings = QPushButton("⚙️ LLM 设置")
         btn_settings.setFixedSize(200, 60)
@@ -549,6 +600,10 @@ class MainWindow(QMainWindow):
     def on_qimen_start(self):
         self.welcome_widget.setVisible(False)
         fields = [
+            {'name': 'time_mode', 'label': '起局时间', 'type': 'select', 'default': '当前时间',
+             'options': ['当前时间', '指定时间']},
+            {'name': 'dt', 'label': '指定时间', 'type': 'datetime', 'default': '',
+             'visible_if': {'field': 'time_mode', 'value': '指定时间'}},
             {'name': 'matter', 'label': '预测事项', 'type': 'text', 'default': ''},
             {'name': 'location', 'label': '当前位置', 'type': 'text', 'default': ''},
         ]
@@ -563,11 +618,13 @@ class MainWindow(QMainWindow):
         # 重置对话历史
         self.chat_history = []
 
-        self.qimen_action.setEnabled(False)
-        self.meihua_action.setEnabled(False)
+        self._set_nav_actions_enabled(False)
         self.status_bar.showMessage("正在计算排盘，请稍候...")
 
-        self.worker = QimenWorker(datetime.now(), self.current_matter, self.current_location)
+        pan_dt = datetime.now()
+        if values.get('time_mode') == '指定时间' and isinstance(values.get('dt'), datetime):
+            pan_dt = values['dt']
+        self.worker = QimenWorker(pan_dt, self.current_matter, self.current_location)
         self.worker.pan_ready.connect(self.on_pan_finished)
         self.worker.error.connect(self.on_pan_error)
         self.worker.start()
@@ -591,6 +648,7 @@ class MainWindow(QMainWindow):
              'visible_if': {'field': 'method', 'value': '汉字起卦'}},
             {'name': 'question', 'label': '所问事项', 'type': 'text', 'default': ''},
             {'name': 'background', 'label': '背景信息（可选）', 'type': 'text', 'default': ''},
+            {'name': 'waiying', 'label': '外应（可选）', 'type': 'text', 'default': ''},
         ]
         dialog = InputDialog("梅花易数起卦", fields, self, method='meihua')
         if dialog.exec() != InputDialog.DialogCode.Accepted:
@@ -600,12 +658,17 @@ class MainWindow(QMainWindow):
         method = values.get('method', '数字起卦')
         question = values.get('question', '')
         background = values.get('background', '')
+        waiying = (values.get('waiying') or '').strip()
+        if waiying:
+            # 外应并入背景信息馈送至提示词
+            background = f"{background}；外应：{waiying}" if background else f"外应：{waiying}"
         self.current_matter = question
         self.current_location = background
         self.current_method = 'meihua'
         # 重置对话历史
         self.chat_history = []
 
+        now_dt = datetime.now()  # 起卦时刻：时间起卦与月令旺衰共用同一时刻
         try:
             if method == '数字起卦':
                 num1 = int(values.get('num1', 0) or 0)
@@ -617,8 +680,7 @@ class MainWindow(QMainWindow):
                     return
                 upper, lower, moving = qigua_by_number(num1, num2, num3)
             elif method == '时间起卦':
-                dt = datetime.now()
-                upper, lower, moving = qigua_by_time(dt)
+                upper, lower, moving = qigua_by_time(now_dt)
             else:  # 汉字起卦
                 text = values.get('char_text', '')
                 if not text:
@@ -638,12 +700,11 @@ class MainWindow(QMainWindow):
             self.welcome_widget.setVisible(True)
             return
 
-        self.current_result = build_full_gua(upper, lower, moving)
+        self.current_result = build_full_gua(upper, lower, moving, dt=now_dt)
         self.current_result['question'] = question
         self.current_result['background'] = background
 
-        self.qimen_action.setEnabled(False)
-        self.meihua_action.setEnabled(False)
+        self._set_nav_actions_enabled(False)
         self.status_bar.showMessage("起卦完成，显示卦象...")
         self.on_pan_finished(self.current_result)
 
@@ -651,6 +712,8 @@ class MainWindow(QMainWindow):
     def on_tarot_start(self):
         self.welcome_widget.setVisible(False)
         fields = [
+            {'name': 'spread', 'label': '牌阵', 'type': 'select',
+             'default': '三牌阵（过去/现在/未来）', 'options': list(SPREADS.keys())},
             {'name': 'question', 'label': '所问事项', 'type': 'text', 'default': ''},
             {'name': 'background', 'label': '背景信息（可选）', 'type': 'text', 'default': ''},
         ]
@@ -659,18 +722,17 @@ class MainWindow(QMainWindow):
             self.welcome_widget.setVisible(True)
             return
         values = dialog.get_values()
+        spread_name = values.get('spread') or '三牌阵（过去/现在/未来）'
         self.current_matter = values.get('question', '')
         self.current_location = values.get('background', '')
         self.current_method = 'tarot'
         # 重置对话历史
         self.chat_history = []
 
-        self.qimen_action.setEnabled(False)
-        self.meihua_action.setEnabled(False)
-        self.tarot_action.setEnabled(False)
+        self._set_nav_actions_enabled(False)
         self.status_bar.showMessage("正在洗牌抽卡，请稍候...")
 
-        self.worker = TarotWorker()
+        self.worker = TarotWorker(spread_name)
         self.worker.draw_ready.connect(self.on_tarot_finished)
         self.worker.error.connect(self.on_pan_error)
         # 用 singleShot 确保 welcome_widget 的 setVisible(False) 先完成再启动 worker，
@@ -678,21 +740,114 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(0, self.worker.start)
 
     def on_tarot_finished(self, result):
-        """塔罗牌抽卡完成（result 为 draw_three_cards 返回列表）"""
+        """塔罗牌抽卡完成（result 为 draw_spread 返回列表）"""
         self.worker = None
-        self.qimen_action.setEnabled(True)
-        self.meihua_action.setEnabled(True)
-        self.tarot_action.setEnabled(True)
+        self._set_nav_actions_enabled(True)
         self.current_result = result
         self.status_bar.showMessage("抽牌完成，显示牌阵...")
+        self.on_pan_finished(result)
+
+    # ---------- 小六壬 ----------
+    def on_liuren_start(self):
+        self.welcome_widget.setVisible(False)
+        fields = [
+            {'name': 'method', 'label': '起课方式', 'type': 'select', 'default': '时间起课',
+             'options': ['时间起课', '数字起课']},
+            {'name': 'num1', 'label': '第一数（月/上）', 'type': 'text', 'default': '',
+             'visible_if': {'field': 'method', 'value': '数字起课'}},
+            {'name': 'num2', 'label': '第二数（日/中）', 'type': 'text', 'default': '',
+             'visible_if': {'field': 'method', 'value': '数字起课'}},
+            {'name': 'num3', 'label': '第三数（时/下）', 'type': 'text', 'default': '',
+             'visible_if': {'field': 'method', 'value': '数字起课'}},
+            {'name': 'question', 'label': '所问事项', 'type': 'text', 'default': ''},
+            {'name': 'background', 'label': '背景信息（可选）', 'type': 'text', 'default': ''},
+        ]
+        dialog = InputDialog("小六壬起课", fields, self, method='liuren')
+        if dialog.exec() != InputDialog.DialogCode.Accepted:
+            self.welcome_widget.setVisible(True)
+            return
+        values = dialog.get_values()
+        method = values.get('method', '时间起课')
+        question = values.get('question', '')
+        background = values.get('background', '')
+
+        try:
+            if method == '数字起课':
+                try:
+                    n1 = int(values.get('num1', 0) or 0)
+                    n2 = int(values.get('num2', 0) or 0)
+                    n3 = int(values.get('num3', 0) or 0)
+                except ValueError:
+                    QMessageBox.warning(self, "提示", "请输入三个正整数")
+                    self.welcome_widget.setVisible(True)
+                    return
+                if n1 <= 0 or n2 <= 0 or n3 <= 0:
+                    QMessageBox.warning(self, "提示", "请输入三个正整数（依次代表月、日、时的序数）")
+                    self.welcome_widget.setVisible(True)
+                    return
+                result = qike_by_numbers(n1, n2, n3)
+            else:
+                result = qike_by_time(datetime.now())
+        except Exception as e:
+            QMessageBox.critical(self, "起课错误", str(e))
+            self.welcome_widget.setVisible(True)
+            return
+
+        result['question'] = question
+        result['background'] = background
+        self.current_matter = question
+        self.current_location = background
+        self.current_method = 'liuren'
+        self.chat_history = []
+
+        self._set_nav_actions_enabled(False)
+        self.status_bar.showMessage("小六壬起课完成，显示落宫...")
+        self.on_pan_finished(result)
+
+    # ---------- 八字四柱 ----------
+    def on_bazi_start(self):
+        self.welcome_widget.setVisible(False)
+        fields = [
+            {'name': 'gender', 'label': '性别', 'type': 'select', 'default': '男',
+             'options': ['男', '女']},
+            {'name': 'birthday', 'label': '出生时间（公历）', 'type': 'datetime', 'default': ''},
+            {'name': 'question', 'label': '所问事项（可选）', 'type': 'text', 'default': ''},
+            {'name': 'birthplace', 'label': '出生地（可选）', 'type': 'text', 'default': ''},
+        ]
+        dialog = InputDialog("八字四柱排盘", fields, self, method='bazi')
+        if dialog.exec() != InputDialog.DialogCode.Accepted:
+            self.welcome_widget.setVisible(True)
+            return
+        values = dialog.get_values()
+        gender = values.get('gender', '男')
+        birthday = values.get('birthday')
+        if not isinstance(birthday, datetime):
+            birthday = datetime.now()
+        question = values.get('question', '')
+        birthplace = values.get('birthplace', '')
+
+        try:
+            result = bazi_paipan(birthday, gender)
+        except Exception as e:
+            QMessageBox.critical(self, "排盘错误", str(e))
+            self.welcome_widget.setVisible(True)
+            return
+
+        result['question'] = question
+        result['birthplace'] = birthplace
+        self.current_matter = question
+        self.current_location = birthplace
+        self.current_method = 'bazi'
+        self.chat_history = []
+
+        self._set_nav_actions_enabled(False)
+        self.status_bar.showMessage("八字排盘完成，显示命盘...")
         self.on_pan_finished(result)
 
     # ---------- 显示结果 ----------
     def on_pan_finished(self, result):
         self.worker = None
-        self.qimen_action.setEnabled(True)
-        self.meihua_action.setEnabled(True)
-        self.tarot_action.setEnabled(True)
+        self._set_nav_actions_enabled(True)
         self.current_result = result
         self.status_bar.showMessage("排盘/起卦完成")
 
@@ -722,6 +877,10 @@ class MainWindow(QMainWindow):
             self.result_view = QimenView(result, self)
         elif self.current_method == 'meihua':
             self.result_view = MeihuaView(result, self)
+        elif self.current_method == 'liuren':
+            self.result_view = LiurenView(result, self)
+        elif self.current_method == 'bazi':
+            self.result_view = BaziView(result, self)
         else:  # tarot
             self.result_view = TarotView(result, self)
         self.splitter.addWidget(self.result_view)
@@ -738,9 +897,7 @@ class MainWindow(QMainWindow):
 
     def on_pan_error(self, error_msg):
         self.worker = None
-        self.qimen_action.setEnabled(True)
-        self.meihua_action.setEnabled(True)
-        self.tarot_action.setEnabled(True)
+        self._set_nav_actions_enabled(True)
         self.status_bar.showMessage(f"排盘失败: {error_msg}")
         self._show_welcome()
 
@@ -968,6 +1125,12 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("就绪")
 
     # ---------- 辅助 ----------
+    def _set_nav_actions_enabled(self, enabled: bool):
+        """统一启停五个术数菜单项（防止排盘/起卦进行中切换导致状态错乱）"""
+        for act in (self.qimen_action, self.meihua_action, self.tarot_action,
+                    self.liuren_action, self.bazi_action):
+            act.setEnabled(enabled)
+
     def open_llm_settings(self):
         dlg = ApiSettingsDialog(self)
         dlg.exec()

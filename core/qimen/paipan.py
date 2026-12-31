@@ -9,6 +9,8 @@ from core.qimen.calendar import (
     day_ganzhi, hour_ganzhi, get_solar_terms, solar_terms_covering, find_ju_and_dun,
     TIAN_GAN, DI_ZHI, JIA_ZI
 )
+from core.qimen.geju import detect_geju
+from core.qimen.yongshen import select_yongshen
 
 # 九宫顺序
 GONG_ORDER = [1, 8, 3, 4, 9, 2, 7, 6]  # 八宫（不含5）
@@ -285,7 +287,7 @@ def pai_pan(current_dt: datetime.datetime, matter: str = "", location: str = "")
     # 9. 断局要诀：四害（空亡、入墓、门迫、击刑）与马星
     analyze_harm(pan_info, hour_gz_idx, GONG_WUXING)
 
-    return {
+    result = {
         'dun_type': dun_type,
         'ju': ju,
         'jieqi': jieqi,
@@ -304,3 +306,8 @@ def pai_pan(current_dt: datetime.datetime, matter: str = "", location: str = "")
         'kongwang_gong': [i['gong'] for i in pan_info if i.get('kongwang')],
         'maxing_gong': [i['gong'] for i in pan_info if i.get('maxing')],
     }
+
+    # 10. 格局识别（十干克应/伏吟反吟/五不遇时/三奇得使）与用神定位（按事项）
+    result['geju'] = detect_geju(result)
+    result['yongshen'] = select_yongshen(result, matter)
+    return result

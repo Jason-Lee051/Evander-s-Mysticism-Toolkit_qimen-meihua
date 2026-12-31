@@ -13,11 +13,17 @@ def format_meihua_result(gua_data: dict) -> str:
     lines.append(f"本卦：{ben['name']}（上{ben['upper_name']}下{ben['lower_name']}）")
     if ben.get("gua_ci"):
         lines.append(f"本卦卦辞：{ben['gua_ci']}")
+    lines.append(f"动爻：第{ben['moving_line']}爻")
+    if ben.get("yao_ci"):
+        lines.append(f"动爻爻辞：{ben['yao_ci']}")
     lines.append(f"变卦：{bian['name']}（上{bian['upper_name']}下{bian['lower_name']}）")
     if bian.get("gua_ci"):
         lines.append(f"变卦卦辞：{bian['gua_ci']}")
     lines.append(f"互卦：{hu['name']}（上{hu['upper_name']}下{hu['lower_name']}）")
-    lines.append(f"动爻：第{ben['moving_line']}爻")
+    if hu.get("gua_ci"):
+        lines.append(f"互卦卦辞：{hu['gua_ci']}")
+    if gua_data.get("duan_rule"):
+        lines.append(f"断卦法：{gua_data['duan_rule']}")
     lines.append(f"体卦：{gua_data['ti_name']}（{gua_data['ti_wuxing']}）")
     lines.append(f"用卦：{gua_data['yong_name']}（{gua_data['yong_wuxing']}）")
     lines.append(f"体用关系：{gua_data['relation']}")
@@ -34,6 +40,18 @@ def format_meihua_result(gua_data: dict) -> str:
         for k, v in bian_rel.items():
             parts.append(f"{k}{v}")
         lines.append(f"互变与体卦生克：" + "，".join(parts))
+
+    # 应期粗略候选（卦数/动爻远近/旺衰）
+    yq = gua_data.get("yingqi") or {}
+    if yq:
+        lines.append("")
+        lines.append("应期参考（粗略候选）：")
+        if yq.get("moving"):
+            lines.append(f"- {yq['moving']}")
+        if yq.get("numbers"):
+            lines.append(f"- {yq['numbers']}")
+        if yq.get("prosperity"):
+            lines.append(f"- {yq['prosperity']}")
 
     # 显示六爻
     lines.append("\n六爻（从下往上）:")

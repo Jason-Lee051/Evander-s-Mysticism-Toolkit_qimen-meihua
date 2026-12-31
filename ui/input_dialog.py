@@ -95,6 +95,9 @@ class InputDialog(QDialog):
                     widget.setCurrentIndex(0)
                 if name == 'method':
                     widget.currentTextChanged.connect(self.on_condition_changed)
+                else:
+                    # 其他下拉框也可能作为条件字段的控制方（如奇门“起局时间”方式）
+                    widget.currentTextChanged.connect(self.update_visibility)
             elif ftype == 'datetime':
                 widget = QDateTimeEdit()
                 widget.setCalendarPopup(True)
@@ -159,20 +162,26 @@ class InputDialog(QDialog):
         self.update_visibility()
 
     # ---- 事件处理 ----
-    def on_condition_changed(self, value):
+    def on_condition_changed(self, value=None):
         self.update_visibility()
 
-    def update_visibility(self):
-        method_widget = self.inputs.get('method')
-        if not method_widget:
-            return
-        current_method = method_widget.currentText()
+    def update_visibility(self, *args):
+        """按 visible_if 规则刷新条件字段可见性（支持任意下拉字段作为控制方）"""
         for name, visible_if in self.conditional_fields:
-            if visible_if.get('field') == 'method':
-                should_show = (visible_if.get('value') == current_method)
-                if name in self.rows:
-                    _, _, container = self.rows[name]
-                    container.setVisible(should_show)
+            field_name = visible_if.get('field')
+            ctrl = self.inputs.get(field_name)
+            if ctrl is None:
+                continue
+            if isinstance(ctrl, QComboBox):
+                current = ctrl.currentText()
+            elif isinstance(ctrl, QLineEdit):
+                current = ctrl.text()
+            else:
+                current = ''
+            should_show = (visible_if.get('value') == current)
+            if name in self.rows:
+                _, _, container = self.rows[name]
+                container.setVisible(should_show)
 
     def get_values(self) -> Dict[str, Any]:
         values = {}
@@ -201,8 +210,8 @@ class InputDialog(QDialog):
 
     def _on_smart_filled(self, extracted: dict):
         """在主线程中安全地更新 UI"""
-        # 验证 method 字段合法性（梅花易数特需）
-        if 'method' in extracted:
+        # 验证 method 字段合法性（仅梅花易数有固定三种起卦方式）
+        if self.method == 'meihua' and 'method' in extracted:
             valid_methods = ['数字起卦', '时间起卦', '汉字起卦']
             if extracted['method'] not in valid_methods:
                 extracted['method'] = '时间起卦'
@@ -227,9 +236,8 @@ class InputDialog(QDialog):
                     idx = w.findText(val)
                     if idx >= 0:
                         w.setCurrentIndex(idx)
-        # 切换 method 时刷新条件字段可见性
-        if 'method' in extracted and 'method' in self.inputs:
-            self.on_condition_changed(extracted['method'])
+        # 切换下拉字段后刷新条件字段可见性
+        self.update_visibility()
         self.smart_status.setText(f"已填充 {len(extracted)} 个字段 ✓")
 
     def _extract_fields(self, text: str) -> Dict[str, str]:
@@ -259,6 +267,17 @@ class InputDialog(QDialog):
                 "- num3：第三个数字（整数，动爻）\n"
                 "- char_text：用于起卦的汉字（汉字起卦时填写）\n"
                 "- char_mode：汉字起卦方式，选 '笔画数法' 或 '字数法'\n"
+                "- question：所问事项\n"
+                "- background：背景信息（可选）\n"
+                "只返回 JSON，不要解释。若无对应信息则该字段为空串。"
+            )
+        elif self.method == 'liuren':
+            instruction = (
+                "你是一位助手。请从用户的自然语言描述中提取小六壬起课所需字段，以 JSON 格式返回：\n"
+                "- method：起课方式，从以下两项选一个：'时间起课'、'数字起课'\n"
+                "- num1：第一个数字（正整数，依次代表月/上）\n"
+                "- num2：第二个数字（正整数，依次代表日/中）\n"
+                "- num3：第三个数字（正整数，依次代表时/下）\n"
                 "- question：所问事项\n"
                 "- background：背景信息（可选）\n"
                 "只返回 JSON，不要解释。若无对应信息则该字段为空串。"

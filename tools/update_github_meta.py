@@ -18,19 +18,19 @@ import urllib.request
 
 REPO = os.environ.get(
     "GH_REPO",
-    "Jason-Lee051/Evander-s-Fun-Little-Gadget_Evander-s-Mysticism-Tools")
+    "Jason-Lee051/Evander-s-Mysticism-Toolkit_qimen-meihua")
 
 DESCRIPTION = (
-    "🔮 玄学排盘工具箱（PySide6）：奇门遁甲 · 梅花易数 · 塔罗牌，"
-    "内置九宫/六爻/牌阵可视化与 LLM 智能解盘、多轮追问 | "
-    "Cross-platform Chinese divination toolkit: Qi Men Dun Jia, "
-    "Mei Hua Yi Shu & Tarot with AI analysis."
+    "🔮 玄学排盘工具箱（PySide6）：奇门遁甲 · 梅花易数 · 塔罗牌 · 小六壬 · 八字四柱，"
+    "内置九宫/六爻/牌阵/命盘可视化与 LLM 智能解盘、多轮追问 | "
+    "Cross-platform Chinese divination toolkit: Qi Men Dun Jia, Mei Hua Yi Shu, "
+    "Tarot, Xiao Liu Ren & Ba Zi with AI analysis."
 )
 
 TOPICS = [
     "qimen-dunjia", "qimen", "meihua", "iching", "tarot", "tarot-cards",
-    "divination", "metaphysics", "chinese-metaphysics",
-    "pyside6", "qt", "python", "llm", "deepseek", "openai",
+    "xiaoliuren", "bazi", "four-pillars", "divination", "metaphysics",
+    "chinese-metaphysics", "pyside6", "qt", "python", "llm", "deepseek", "openai",
 ]
 
 

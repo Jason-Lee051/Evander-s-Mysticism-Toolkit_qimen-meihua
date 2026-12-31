@@ -3,6 +3,7 @@ core/meihua/paipan.py - 排卦：构建本卦、变卦、互卦，计算体用
 """
 from typing import Dict, List, Tuple
 from .bagua import TRIGRAM_MAP, TRIGRAM_WUXING, get_gua_name, get_gua_ci
+from .yaoci import get_yao_ci
 import datetime
 
 # 八卦的二进制（阳=1，阴=0，从下往上三位：低三位为下卦，高三位为上卦）
@@ -38,6 +39,7 @@ def build_full_gua(upper_num: int, lower_num: int, moving_line: int,
     # 本卦：上卦、下卦
     upper_info = TRIGRAM_MAP[upper_num]
     lower_info = TRIGRAM_MAP[lower_num]
+    ben_name = get_gua_name(upper_info["name"], lower_info["name"])
     ben_gua = {
         "upper": upper_num,
         "upper_name": upper_info["name"],
@@ -47,9 +49,10 @@ def build_full_gua(upper_num: int, lower_num: int, moving_line: int,
         "lower_name": lower_info["name"],
         "lower_symbol": lower_info["symbol"],
         "lower_wuxing": lower_info["wuxing"],
-        "name": get_gua_name(upper_info["name"], lower_info["name"]),
+        "name": ben_name,
         "moving_line": moving_line,
-        "gua_ci": get_gua_ci(get_gua_name(upper_info["name"], lower_info["name"])),
+        "gua_ci": get_gua_ci(ben_name),
+        "yao_ci": get_yao_ci(ben_name, moving_line),  # 动爻爻辞
     }
 
     # 本卦六爻（从下往上）
@@ -176,32 +179,51 @@ def build_full_gua(upper_num: int, lower_num: int, moving_line: int,
         "bian_lines": bian_lines,
         "hu_ti_relations": hu_ti_relations,
         "bian_ti_relations": bian_ti_relations,
+        "duan_rule": _duan_rule_text(moving_line),
+        "yingqi": _yingqi_candidates(ti_num, yong_num, moving_line, ti_shi, yong_shi),
     }
 
 
-# 月建五行（节气月）：寅卯=木、巳午=火、申酉=金、亥子=水、辰戌丑未=土
-_DIZHI_WUXING = {'寅': '木', '卯': '木', '巳': '火', '午': '火',
-                 '申': '金', '酉': '金', '亥': '水', '子': '水',
-                 '辰': '土', '戌': '土', '丑': '土', '未': '土'}
-# 公历月近似月令（降级用）：以月建为主的近似（1月丑土、2月寅木……12月子水）
-_MONTH_WUXING_APPROX = {1: '土', 2: '木', 3: '木', 4: '土', 5: '火', 6: '火',
-                        7: '土', 8: '金', 9: '金', 10: '土', 11: '水', 12: '水'}
-# 五行相生（用于判断得生）
-WUXING_SHENG = {'金': '水', '水': '木', '木': '火', '火': '土', '土': '金'}
+def _duan_rule_text(moving_line: int) -> str:
+    """《周易本义》变占法说明（本程序起卦恒为一爻动）"""
+    return (f"按《周易本义》变占法：本卦第{moving_line}爻独动（一爻变），"
+            "以本卦动爻爻辞为主断，并参看本卦卦辞与变卦卦辞。")
 
 
-def _month_wuxing(dt: datetime.datetime) -> str:
-    """当前月令五行：优先节气月（月建，lunar_python），缺失时用公历近似"""
-    try:
-        from lunar_python import Lunar  # type: ignore
-        lunar = Lunar.fromDate(dt)
-        month_zhi = lunar.getMonthInGanZhiExact()[-1]  # 如 "丁卯" -> 卯
-        wx = _DIZHI_WUXING.get(month_zhi)
-        if wx:
-            return wx
-    except Exception:
-        pass
-    return _MONTH_WUXING_APPROX.get(dt.month, '土')
+def _yingqi_candidates(ti_num: int, yong_num: int, moving_line: int,
+                       ti_shi: str, yong_shi: str) -> Dict[str, str]:
+    """
+    应期粗略候选（仅供参考，具体应期由 LLM 结合卦象综合判断）：
+      - 动爻位置：初/二/三爻偏近（日、旬计），四/五/上爻偏远（月、年计）
+      - 卦数：先天八卦数（乾1兑2离3震4巽5坎6艮7坤8），体数/用数可作日、月、年之数
+      - 旺衰：体卦旺相则应速，休囚死则应迟
+    """
+    if moving_line <= 3:
+        moving = f"动爻在第{moving_line}爻（下卦/内卦），应期偏近，可按日、旬计"
+        speed = "偏近"
+    else:
+        moving = f"动爻在第{moving_line}爻（上卦/外卦），应期偏远，可按月、年计"
+        speed = "偏远"
+    lo, hi = min(ti_num, yong_num), max(ti_num, yong_num)
+    numbers = (f"体卦数{ti_num}、用卦数{yong_num}（先天八卦数），"
+               f"可参考 {lo} 或 {hi} 之数（日/月/年）为应期候选")
+    prosperity = f"体：{ti_shi}；用：{yong_shi}（体旺则应速，体衰则应迟）"
+    return {
+        "moving": moving,
+        "numbers": numbers,
+        "prosperity": prosperity,
+        "summary": f"粗略参考：应期{speed}，候选数字 {lo} 或 {hi}；{prosperity}",
+    }
+
+
+# 月令旺衰等公共五行工具统一放在 core.wuxing（奇门用神旺衰也复用）
+from core.wuxing import (
+    DIZHI_WUXING as _DIZHI_WUXING,
+    MONTH_WUXING_APPROX as _MONTH_WUXING_APPROX,
+    WUXING_SHENG,
+    month_wuxing as _month_wuxing,
+    wangshuai as _single_wangshuai,
+)
 
 
 def _wuxing_wangshuai(ti_wx: str, yong_wx: str, dt: datetime.datetime):
@@ -210,20 +232,3 @@ def _wuxing_wangshuai(ti_wx: str, yong_wx: str, dt: datetime.datetime):
     ti = _single_wangshuai(ti_wx, owner)
     yo = _single_wangshuai(yong_wx, owner)
     return f"{ti_wx}卦{ti}", f"{yong_wx}卦{yo}"
-
-
-def _single_wangshuai(wx: str, owner: str) -> str:
-    """
-    单五行的旺相休囚死判定（以月令 owner 为基准）：
-    旺=当令，相=令生我，休=我生令，囚=我克令，死=令克我
-    """
-    if wx == owner:
-        return "当令（旺）"
-    if WUXING_SHENG.get(owner) == wx:   # 月令生我 -> 相
-        return "受月令生（相）"
-    if WUXING_SHENG.get(wx) == owner:   # 我生月令 -> 休
-        return "生月令（休）"
-    ke_map = {"木": "土", "土": "水", "水": "火", "火": "金", "金": "木"}
-    if ke_map.get(wx) == owner:         # 我克月令 -> 囚
-        return "克月令（囚）"
-    return "受月令克（死）"               # 月令克我 -> 死

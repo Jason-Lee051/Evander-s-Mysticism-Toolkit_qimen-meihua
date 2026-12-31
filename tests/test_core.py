@@ -592,5 +592,43 @@ class TestSolarTime(unittest.TestCase):
         self.assertIn("**时间基准**：真太阳时校正", text)
 
 
+class TestSolarIntegration(unittest.TestCase):
+    """真太阳时接入奇门/梅花/小六壬后的时间敏感性与盘面说明"""
+
+    def setUp(self):
+        self.dt = datetime.datetime(1995, 8, 15, 13, 0)   # 成都钟表 13:00（未时）
+        self.info = true_solar_time(self.dt, 104.07)      # → 11:51（午时）
+        self.note = describe_true_solar(self.info, {"name": "成都"})
+
+    def test_qimen_time_changes_hour_pillar(self):
+        raw = pai_pan(self.dt, "求财", "成都")
+        corr = pai_pan(self.info["corrected"], "求财", "成都")
+        self.assertEqual(raw["hour_gz"], "己未")
+        self.assertEqual(corr["hour_gz"], "戊午")
+        corr["solar_note"] = self.note
+        corr["input_datetime"] = self.dt.strftime("%Y-%m-%d %H:%M")
+        text = format_qimen_result(corr)
+        self.assertIn("**时间基准**：真太阳时校正", text)
+        self.assertIn("**输入钟表时间**：1995-08-15 13:00", text)
+
+    def test_meihua_time_qigua_changes(self):
+        self.assertNotEqual(qigua_by_time(self.dt), qigua_by_time(self.info["corrected"]))
+        g = build_full_gua(*qigua_by_time(self.info["corrected"]), dt=self.info["corrected"])
+        g["solar_note"] = self.note
+        text = format_meihua_result(g)
+        self.assertIn("时间基准：真太阳时校正", text)
+
+    def test_liuren_time_changes_gong(self):
+        raw = qike_by_time(self.dt)
+        corr = qike_by_time(self.info["corrected"])
+        self.assertEqual(raw["name"], "速喜")
+        self.assertEqual(corr["name"], "留连")
+        corr["solar_note"] = self.note
+        corr["input_datetime"] = self.dt.strftime("%Y-%m-%d %H:%M")
+        text = format_liuren_result(corr)
+        self.assertIn("**时间基准**：真太阳时校正", text)
+        self.assertIn("**输入钟表时间**：1995-08-15 13:00", text)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

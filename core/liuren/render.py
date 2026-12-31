@@ -9,6 +9,10 @@ def format_liuren_result(result: dict) -> str:
     lines = []
     lines.append(f"**起课方式**：{result.get('method', '')}")
     lines.append(f"**起课时间**：{result.get('datetime', '')}")
+    if result.get('input_datetime') and result.get('input_datetime') != result.get('datetime'):
+        lines.append(f"**输入钟表时间**：{result['input_datetime']}（经真太阳时校正后用于起课）")
+    if result.get('solar_note'):
+        lines.append(f"**时间基准**：{result['solar_note']}")
     if result.get("lunar_text"):
         lines.append(f"**农历/时辰**：{result['lunar_text']}")
     lines.append(f"**起课数**：月/一数 {counts.get('month', '')}、日/二数 {counts.get('day', '')}、"

@@ -56,15 +56,21 @@ class QimenWorker(QThread):
     pan_ready = Signal(dict)
     error = Signal(str)
 
-    def __init__(self, dt, matter, location):
+    def __init__(self, dt, matter, location, solar_note: str = "", input_datetime: str = ""):
         super().__init__()
         self.dt = dt
         self.matter = matter
         self.location = location
+        self.solar_note = solar_note
+        self.input_datetime = input_datetime
 
     def run(self):
         try:
             result = pai_pan(self.dt, self.matter, self.location)
+            if self.solar_note:
+                result['solar_note'] = self.solar_note
+            if self.input_datetime:
+                result['input_datetime'] = self.input_datetime
             self.pan_ready.emit(result)
         except Exception as e:
             self.error.emit(str(e))
@@ -604,18 +610,28 @@ class MainWindow(QMainWindow):
     def on_qimen_start(self):
         self.welcome_widget.setVisible(False)
         fields = [
+            {'name': 'matter', 'label': '预测事项', 'type': 'text', 'default': ''},
+            {'name': 'location', 'label': '当前位置', 'type': 'text', 'default': ''},
             {'name': 'time_mode', 'label': '起局时间', 'type': 'select', 'default': '当前时间',
              'options': ['当前时间', '指定时间']},
             {'name': 'dt', 'label': '指定时间', 'type': 'datetime', 'default': '',
              'visible_if': {'field': 'time_mode', 'value': '指定时间'}},
-            {'name': 'matter', 'label': '预测事项', 'type': 'text', 'default': ''},
-            {'name': 'location', 'label': '当前位置', 'type': 'text', 'default': ''},
+            *self._solar_fields('起局所在地（输入或选择城市）'),
         ]
         dialog = InputDialog("奇门遁甲排盘", fields, self, method='qimen')
         if dialog.exec() != InputDialog.DialogCode.Accepted:
             self.welcome_widget.setVisible(True)
             return
         values = dialog.get_values()
+        raw_dt = datetime.now()
+        if values.get('time_mode') == '指定时间' and isinstance(values.get('dt'), datetime):
+            raw_dt = values['dt']
+        pan_dt, solar_note, err = self._resolve_solar_time(raw_dt, values)
+        if err:
+            QMessageBox.warning(self, "提示", err)
+            self.welcome_widget.setVisible(True)
+            return
+
         self.current_matter = values.get('matter', '')
         self.current_location = values.get('location', '')
         self.current_method = 'qimen'
@@ -625,10 +641,9 @@ class MainWindow(QMainWindow):
         self._set_nav_actions_enabled(False)
         self.status_bar.showMessage("正在计算排盘，请稍候...")
 
-        pan_dt = datetime.now()
-        if values.get('time_mode') == '指定时间' and isinstance(values.get('dt'), datetime):
-            pan_dt = values['dt']
-        self.worker = QimenWorker(pan_dt, self.current_matter, self.current_location)
+        self.worker = QimenWorker(pan_dt, self.current_matter, self.current_location,
+                                  solar_note=solar_note,
+                                  input_datetime=raw_dt.strftime("%Y-%m-%d %H:%M"))
         self.worker.pan_ready.connect(self.on_pan_finished)
         self.worker.error.connect(self.on_pan_error)
         self.worker.start()
@@ -636,6 +651,11 @@ class MainWindow(QMainWindow):
     # ---------- 梅花易数 ----------
     def on_meihua_start(self):
         self.welcome_widget.setVisible(False)
+        # 真太阳时只影响「时间起卦」，其余起卦方式隐藏城市与校正开关
+        solar = self._solar_fields('所在地（时间起卦/真太阳时用）')
+        for f in solar:
+            if f['name'] in ('city', 'solar_mode'):
+                f['visible_if'] = {'field': 'method', 'value': '时间起卦'}
         fields = [
             {'name': 'method', 'label': '起卦方式', 'type': 'select', 'default': '数字起卦',
              'options': ['数字起卦', '时间起卦', '汉字起卦']},
@@ -650,6 +670,7 @@ class MainWindow(QMainWindow):
             {'name': 'char_mode', 'label': '起卦方式', 'type': 'select',
              'default': '笔画数法', 'options': ['笔画数法', '字数法'],
              'visible_if': {'field': 'method', 'value': '汉字起卦'}},
+            *solar,
             {'name': 'question', 'label': '所问事项', 'type': 'text', 'default': ''},
             {'name': 'background', 'label': '背景信息（可选）', 'type': 'text', 'default': ''},
             {'name': 'waiying', 'label': '外应（可选）', 'type': 'text', 'default': ''},
@@ -673,6 +694,8 @@ class MainWindow(QMainWindow):
         self.chat_history = []
 
         now_dt = datetime.now()  # 起卦时刻：时间起卦与月令旺衰共用同一时刻
+        raw_now = now_dt
+        solar_note = ""
         try:
             if method == '数字起卦':
                 num1 = int(values.get('num1', 0) or 0)
@@ -684,6 +707,12 @@ class MainWindow(QMainWindow):
                     return
                 upper, lower, moving = qigua_by_number(num1, num2, num3)
             elif method == '时间起卦':
+                raw_now = datetime.now()
+                now_dt, solar_note, err = self._resolve_solar_time(raw_now, values)
+                if err:
+                    QMessageBox.warning(self, "提示", err)
+                    self.welcome_widget.setVisible(True)
+                    return
                 upper, lower, moving = qigua_by_time(now_dt)
             else:  # 汉字起卦
                 text = values.get('char_text', '')
@@ -707,6 +736,9 @@ class MainWindow(QMainWindow):
         self.current_result = build_full_gua(upper, lower, moving, dt=now_dt)
         self.current_result['question'] = question
         self.current_result['background'] = background
+        if method == '时间起卦':
+            self.current_result['solar_note'] = solar_note
+            self.current_result['input_datetime'] = raw_now.strftime("%Y-%m-%d %H:%M")
 
         self._set_nav_actions_enabled(False)
         self.status_bar.showMessage("起卦完成，显示卦象...")
@@ -754,6 +786,11 @@ class MainWindow(QMainWindow):
     # ---------- 小六壬 ----------
     def on_liuren_start(self):
         self.welcome_widget.setVisible(False)
+        # 真太阳时只影响「时间起课」，数字起课隐藏
+        solar = self._solar_fields('所在地（时间起课/真太阳时用）')
+        for f in solar:
+            if f['name'] in ('city', 'solar_mode'):
+                f['visible_if'] = {'field': 'method', 'value': '时间起课'}
         fields = [
             {'name': 'method', 'label': '起课方式', 'type': 'select', 'default': '时间起课',
              'options': ['时间起课', '数字起课']},
@@ -763,6 +800,7 @@ class MainWindow(QMainWindow):
              'visible_if': {'field': 'method', 'value': '数字起课'}},
             {'name': 'num3', 'label': '第三数（时/下）', 'type': 'text', 'default': '',
              'visible_if': {'field': 'method', 'value': '数字起课'}},
+            *solar,
             {'name': 'question', 'label': '所问事项', 'type': 'text', 'default': ''},
             {'name': 'background', 'label': '背景信息（可选）', 'type': 'text', 'default': ''},
         ]
@@ -775,6 +813,8 @@ class MainWindow(QMainWindow):
         question = values.get('question', '')
         background = values.get('background', '')
 
+        raw_now = None
+        solar_note = ""
         try:
             if method == '数字起课':
                 try:
@@ -791,7 +831,13 @@ class MainWindow(QMainWindow):
                     return
                 result = qike_by_numbers(n1, n2, n3)
             else:
-                result = qike_by_time(datetime.now())
+                raw_now = datetime.now()
+                qike_dt, solar_note, err = self._resolve_solar_time(raw_now, values)
+                if err:
+                    QMessageBox.warning(self, "提示", err)
+                    self.welcome_widget.setVisible(True)
+                    return
+                result = qike_by_time(qike_dt)
         except Exception as e:
             QMessageBox.critical(self, "起课错误", str(e))
             self.welcome_widget.setVisible(True)
@@ -799,6 +845,9 @@ class MainWindow(QMainWindow):
 
         result['question'] = question
         result['background'] = background
+        if method == '时间起课' and raw_now is not None:
+            result['solar_note'] = solar_note
+            result['input_datetime'] = raw_now.strftime("%Y-%m-%d %H:%M")
         self.current_matter = question
         self.current_location = background
         self.current_method = 'liuren'
@@ -811,7 +860,7 @@ class MainWindow(QMainWindow):
     # ---------- 八字四柱 ----------
     @staticmethod
     def _solar_fields(label: str):
-        """真太阳时相关输入字段（出生地可搜索下拉 + 校正开关 + 手动经度兜底）"""
+        """真太阳时相关输入字段（出生地/所在地可搜索下拉 + 校正开关 + 手动经度兜底）"""
         return [
             {'name': 'city', 'label': label, 'type': 'city', 'default': '',
              'options': city_names(),
@@ -824,7 +873,7 @@ class MainWindow(QMainWindow):
 
     def _resolve_solar_time(self, dt, values):
         """
-        按弹窗中的出生地城市与「真太阳时校正」开关计算用于排盘的时间。
+        按弹窗中的城市与「真太阳时校正」开关计算用于排盘/起课的时间。
         返回 (dt_for_pan, note, error_or_None)。
         """
         if values.get('solar_mode', '开启') != '开启':
@@ -832,7 +881,7 @@ class MainWindow(QMainWindow):
 
         city_text = (values.get('city') or '').strip()
         if not city_text:
-            return dt, '', '请输入或选择出生地城市；若不需要校正，请把「真太阳时校正」设为关闭'
+            return dt, '', '请输入或选择您的城市（出生地/所在地）；若不需要校正，请把「真太阳时校正」设为关闭'
 
         if city_text == MANUAL_CITY:
             raw = (values.get('manual_lon') or '').strip().replace('°', '').replace('东经', '').strip()

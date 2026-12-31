@@ -7,6 +7,10 @@ def format_qimen_result(result: dict) -> str:
     """将奇门遁甲排盘结果格式化为清晰文本"""
     lines = []
     lines.append(f"**排盘时间**：{result.get('datetime', '')}")
+    if result.get('input_datetime') and result.get('input_datetime') != result.get('datetime'):
+        lines.append(f"**输入钟表时间**：{result['input_datetime']}（经真太阳时校正后用于排盘）")
+    if result.get('solar_note'):
+        lines.append(f"**时间基准**：{result['solar_note']}")
     lines.append(f"**日柱**：{result.get('day_gz', '')}   **时柱**：{result.get('hour_gz', '')}")
     lines.append(f"**局数**：{result.get('dun_type', '')}{result.get('ju', '')}局   **节气**：{result.get('jieqi', '')} {result.get('yuan', '')}")
     lines.append("")

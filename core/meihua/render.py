@@ -6,6 +6,8 @@ from .bagua import TRIGRAM_SYMBOLS
 def format_meihua_result(gua_data: dict) -> str:
     """格式化卦盘为易读文本"""
     lines = []
+    if gua_data.get("solar_note"):
+        lines.append(f"时间基准：{gua_data['solar_note']}")
     ben = gua_data["ben_gua"]
     bian = gua_data["bian_gua"]
     hu = gua_data["hu_gua"]

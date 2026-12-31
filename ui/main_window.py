@@ -35,6 +35,10 @@ from .liuren_view import LiurenView
 from core.bazi.bazi import paipan as bazi_paipan
 from .bazi_view import BaziView
 
+# 真太阳时校正
+from core.cities import city_names, resolve_city, MANUAL_CITY
+from core.solar_time import true_solar_time, describe_true_solar
+
 # LLM
 from core.llm.analyzer import (
     analyze_qimen_stream, analyze_meihua_stream, analyze_tarot_stream,
@@ -805,14 +809,63 @@ class MainWindow(QMainWindow):
         self.on_pan_finished(result)
 
     # ---------- 八字四柱 ----------
+    @staticmethod
+    def _solar_fields(label: str):
+        """真太阳时相关输入字段（出生地可搜索下拉 + 校正开关 + 手动经度兜底）"""
+        return [
+            {'name': 'city', 'label': label, 'type': 'city', 'default': '',
+             'options': city_names(),
+             'placeholder': '输入或选择城市，如：北京 / 成都'},
+            {'name': 'solar_mode', 'label': '真太阳时校正', 'type': 'select',
+             'default': '开启', 'options': ['开启', '关闭']},
+            {'name': 'manual_lon', 'label': '手动经度（东经）', 'type': 'text', 'default': '',
+             'visible_if': {'field': 'city', 'value': MANUAL_CITY}},
+        ]
+
+    def _resolve_solar_time(self, dt, values):
+        """
+        按弹窗中的出生地城市与「真太阳时校正」开关计算用于排盘的时间。
+        返回 (dt_for_pan, note, error_or_None)。
+        """
+        if values.get('solar_mode', '开启') != '开启':
+            return dt, "时间基准：使用输入的钟表时间（未启用真太阳时校正）", None
+
+        city_text = (values.get('city') or '').strip()
+        if not city_text:
+            return dt, '', '请输入或选择出生地城市；若不需要校正，请把「真太阳时校正」设为关闭'
+
+        if city_text == MANUAL_CITY:
+            raw = (values.get('manual_lon') or '').strip().replace('°', '').replace('东经', '').strip()
+            try:
+                lon = float(raw)
+            except ValueError:
+                return dt, '', '请填写有效的东经经度（如 104.07）'
+            if not (70.0 <= lon <= 140.0):
+                return dt, '', '经度需在东经 70°–140° 之间（该功能仅支持中国区域）'
+            rec = {'name': '手动经度', 'lon': lon, 'dst': True}
+            resolved = {'record': rec, 'approx': True}
+        else:
+            resolved = resolve_city(city_text)
+            if not resolved:
+                return dt, '', (f'未能识别地点「{city_text}」：\n请从下拉列表中选择城市，'
+                                f'或选择「{MANUAL_CITY}」手动填写经度')
+
+        rec = resolved['record']
+        try:
+            info = true_solar_time(dt, rec['lon'], dst_zone=rec.get('dst', True))
+        except ValueError as e:
+            return dt, '', str(e)
+        note = describe_true_solar(info, rec, approx=resolved.get('approx', False))
+        return info['corrected'], note, None
+
     def on_bazi_start(self):
         self.welcome_widget.setVisible(False)
         fields = [
             {'name': 'gender', 'label': '性别', 'type': 'select', 'default': '男',
              'options': ['男', '女']},
             {'name': 'birthday', 'label': '出生时间（公历）', 'type': 'datetime', 'default': ''},
+            *self._solar_fields('出生地（输入或选择城市）'),
             {'name': 'question', 'label': '所问事项（可选）', 'type': 'text', 'default': ''},
-            {'name': 'birthplace', 'label': '出生地（可选）', 'type': 'text', 'default': ''},
         ]
         dialog = InputDialog("八字四柱排盘", fields, self, method='bazi')
         if dialog.exec() != InputDialog.DialogCode.Accepted:
@@ -824,19 +877,27 @@ class MainWindow(QMainWindow):
         if not isinstance(birthday, datetime):
             birthday = datetime.now()
         question = values.get('question', '')
-        birthplace = values.get('birthplace', '')
+
+        birth_dt, solar_note, err = self._resolve_solar_time(birthday, values)
+        if err:
+            QMessageBox.warning(self, "提示", err)
+            self.welcome_widget.setVisible(True)
+            return
 
         try:
-            result = bazi_paipan(birthday, gender)
+            result = bazi_paipan(birth_dt, gender)
         except Exception as e:
             QMessageBox.critical(self, "排盘错误", str(e))
             self.welcome_widget.setVisible(True)
             return
 
+        city_text = (values.get('city') or '').strip()
         result['question'] = question
-        result['birthplace'] = birthplace
+        result['birthplace'] = city_text
+        result['input_datetime'] = birthday.strftime("%Y-%m-%d %H:%M")
+        result['solar_note'] = solar_note
         self.current_matter = question
-        self.current_location = birthplace
+        self.current_location = city_text
         self.current_method = 'bazi'
         self.chat_history = []
 

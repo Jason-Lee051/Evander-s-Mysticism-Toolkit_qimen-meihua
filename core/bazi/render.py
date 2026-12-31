@@ -22,7 +22,13 @@ def _fmt_pillar(name: str, p: dict) -> str:
 def format_bazi_result(result: dict) -> str:
     """将八字排盘结果格式化为清晰文本"""
     lines = []
-    lines.append(f"**出生时间**：{result.get('datetime', '')}（公历，{result.get('gender', '')}命）")
+    lines.append(f"**出生时间（排盘用）**：{result.get('datetime', '')}（公历，{result.get('gender', '')}命）")
+    if result.get("input_datetime") and result.get("input_datetime") != result.get("datetime"):
+        lines.append(f"**输入钟表时间**：{result['input_datetime']}（经真太阳时校正后用于排盘）")
+    if result.get("birthplace"):
+        lines.append(f"**出生地**：{result['birthplace']}")
+    if result.get("solar_note"):
+        lines.append(f"**时间基准**：{result['solar_note']}")
     if result.get("lunar_text"):
         lines.append(f"**农历**：{result['lunar_text']}")
     ml = result.get("month_ling") or {}

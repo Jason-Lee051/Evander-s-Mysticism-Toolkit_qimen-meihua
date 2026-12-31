@@ -25,6 +25,11 @@ from core.tarot.draw import draw_three_cards, draw_spread, SPREADS, summarize_dr
 from core.liuren.xiaoliuren import qike_by_numbers, qike_by_time, count_to_index, LIU_GONG
 from core.bazi.bazi import paipan as bazi_paipan
 from core.bazi.render import format_bazi_result as render_bazi_result
+from core.cities import CITY_RECORDS, city_names, resolve_city, normalize
+from core.solar_time import (
+    equation_of_time, true_solar_time, describe_true_solar, in_china_dst,
+    longitude_correction,
+)
 from core.llm.analyzer import _extra_body_for, _stream_chat, EMPTY_REPLY_HINT
 from core.llm.prompt_templates import (
     format_qimen_result, build_qimen_prompt, build_meihua_prompt,
@@ -458,6 +463,133 @@ class TestAnalyzerDispatch(unittest.TestCase):
         self._run(analyze_tarot_stream, draw_spread("二选一"), "要不要换工作", "")
         self._run(analyze_liuren_stream, qike_by_numbers(4, 12, 9), "面试", "")
         self._run(analyze_bazi_stream, bazi_paipan(datetime.datetime(1995, 8, 15, 10, 30), "男"), "今年运势", "北京")
+
+
+# ---------- 真太阳时与城市经度 ----------
+class TestSolarTime(unittest.TestCase):
+    PROVINCE_KINDS = ("直辖市", "省会", "首府", "特别行政区")
+
+    def test_city_table(self):
+        self.assertEqual(len(CITY_RECORDS), 54)
+        self.assertEqual(len(city_names()), 54)
+        self.assertEqual(len(set(city_names())), 54)
+        centers = [r for r in CITY_RECORDS if r["kind"] in self.PROVINCE_KINDS]
+        self.assertEqual(len(centers), 34)  # 4 直辖市 + 23 省会 + 5 首府 + 2 特区
+        for r in CITY_RECORDS:
+            self.assertTrue(70.0 <= r["lon"] <= 140.0, msg=r["name"])
+            self.assertTrue(3.0 <= r["lat"] <= 54.0, msg=r["name"])
+        by_name = {r["name"]: r for r in CITY_RECORDS}
+        for name in ("北京", "上海", "天津", "重庆", "香港", "澳门", "台北"):
+            self.assertIn(name, by_name)
+        self.assertFalse(by_name["香港"]["dst"])
+        self.assertFalse(by_name["澳门"]["dst"])
+        self.assertFalse(by_name["台北"]["dst"])
+        self.assertTrue(by_name["成都"]["dst"])
+
+    def test_normalize_and_resolve(self):
+        self.assertEqual(normalize(" 北京市 "), "北京")
+        self.assertEqual(normalize("香港特别行政区"), "香港")
+        self.assertEqual(normalize("广西壮族自治区"), "广西壮族")
+
+        def res(text):
+            r = resolve_city(text)
+            return None if r is None else (r["record"]["name"], r["approx"], r["matched_by"])
+
+        self.assertEqual(res("成都"), ("成都", False, "exact"))
+        self.assertEqual(res("北京市"), ("北京", False, "exact"))
+        self.assertEqual(res("乌市"), ("乌鲁木齐", False, "exact"))
+        self.assertEqual(res("四川"), ("成都", True, "province"))
+        self.assertEqual(res("四川省"), ("成都", True, "province"))
+        self.assertEqual(res("广西壮族自治区"), ("南宁", True, "province"))
+        self.assertEqual(res("我在成都"), ("成都", False, "contains"))
+        self.assertEqual(res("香港特别行政区"), ("香港", False, "exact"))
+        self.assertEqual(res("乌鲁木奇"), ("乌鲁木齐", True, "fuzzy"))
+        self.assertIsNone(res("乱写的东西"))
+        self.assertIsNone(res(""))
+
+    def test_equation_of_time(self):
+        # 2 月中旬约 -14 分，11 月初约 +16 分，4/6/9 月接近 0
+        self.assertAlmostEqual(equation_of_time(datetime.datetime(2024, 2, 11, 12)), -14.2, delta=1.5)
+        self.assertAlmostEqual(equation_of_time(datetime.datetime(2024, 11, 3, 12)), 16.3, delta=1.5)
+        self.assertAlmostEqual(equation_of_time(datetime.datetime(2024, 4, 15, 12)), 0.0, delta=2.0)
+        self.assertAlmostEqual(equation_of_time(datetime.datetime(2024, 6, 13, 12)), 0.0, delta=2.0)
+        self.assertAlmostEqual(equation_of_time(datetime.datetime(2024, 9, 1, 12)), 0.0, delta=2.0)
+
+    def test_longitude_correction(self):
+        self.assertAlmostEqual(longitude_correction(120.0), 0.0)
+        self.assertAlmostEqual(longitude_correction(135.0), 60.0)
+        self.assertAlmostEqual(longitude_correction(116.41), -14.36, places=2)
+
+    def test_true_solar_time(self):
+        dt = datetime.datetime(1995, 8, 15, 10, 30)
+        eot = equation_of_time(dt)
+        info = true_solar_time(dt, 116.41)
+        self.assertFalse(info["dst_applied"])
+        self.assertAlmostEqual(info["total_minutes"], -14.36 + eot, places=3)
+        # 120°E 只有均时差
+        self.assertAlmostEqual(true_solar_time(dt, 120.0)["total_minutes"], eot, places=3)
+        # 135°E = +60 分 + 均时差
+        self.assertAlmostEqual(true_solar_time(dt, 135.0)["total_minutes"], 60.0 + eot, places=3)
+        # 校正结果为分钟级整数秒
+        self.assertEqual(info["corrected"].second, 0)
+        self.assertEqual(info["corrected"].microsecond, 0)
+        # 成都 13:00 应校正到 12 点前（未时→午时）
+        dt_cd = datetime.datetime(1995, 8, 15, 13, 0)
+        info_cd = true_solar_time(dt_cd, 104.07)
+        self.assertEqual(info_cd["corrected"].hour, 11)
+
+    def test_dst(self):
+        self.assertTrue(in_china_dst(datetime.datetime(1990, 7, 1)))
+        self.assertFalse(in_china_dst(datetime.datetime(1995, 7, 1)))
+        self.assertFalse(in_china_dst(datetime.datetime(1986, 5, 3)))
+        self.assertTrue(in_china_dst(datetime.datetime(1986, 5, 4)))
+        dt = datetime.datetime(1990, 7, 1, 12, 0)
+        info = true_solar_time(dt, 104.07)
+        self.assertTrue(info["dst_applied"])
+        self.assertAlmostEqual(info["dst_minutes"], -60.0)
+        self.assertTrue(9 <= info["corrected"].hour <= 10)  # 12:00 - 60 - 63.7 - 3.5 ≈ 09:53
+        # 港澳台不适用大陆夏令时
+        info_hk = true_solar_time(dt, 114.17, dst_zone=False)
+        self.assertFalse(info_hk["dst_applied"])
+        # 关掉夏令时处理
+        info_no = true_solar_time(dt, 104.07, apply_dst=False)
+        self.assertFalse(info_no["dst_applied"])
+
+    def test_longitude_range(self):
+        with self.assertRaises(ValueError):
+            true_solar_time(datetime.datetime(2024, 1, 1, 12), 50.0)
+        with self.assertRaises(ValueError):
+            true_solar_time(datetime.datetime(2024, 1, 1, 12), 160.0)
+
+    def test_describe(self):
+        info = true_solar_time(datetime.datetime(1990, 7, 1, 12, 0), 104.07)
+        text = describe_true_solar(info, {"name": "成都"})
+        for kw in ("成都 104.07°E", "经度项", "均时差", "夏令时", "校正后 1990-07-01 09:53"):
+            self.assertIn(kw, text)
+        text2 = describe_true_solar(info, {"name": "成都"}, approx=True)
+        self.assertIn("近似地点", text2)
+
+    def test_true_solar_changes_bazi_hour_pillar(self):
+        """成都钟表 13:00（未时）按真太阳时约 11:56（午时），时柱应改变"""
+        dt = datetime.datetime(1995, 8, 15, 13, 0)
+        info = true_solar_time(dt, 104.07)
+        self.assertEqual(info["corrected"].hour, 11)
+        r_raw = bazi_paipan(dt, "男")
+        r_solar = bazi_paipan(info["corrected"], "男")
+        self.assertNotEqual(r_raw["pillars"]["time"]["ganzhi"],
+                            r_solar["pillars"]["time"]["ganzhi"])
+
+    def test_bazi_render_solar_note(self):
+        dt = datetime.datetime(1995, 8, 15, 13, 0)
+        info = true_solar_time(dt, 104.07)
+        res = bazi_paipan(info["corrected"], "男")
+        res["input_datetime"] = dt.strftime("%Y-%m-%d %H:%M")
+        res["birthplace"] = "成都"
+        res["solar_note"] = describe_true_solar(info, {"name": "成都"})
+        text = render_bazi_result(res)
+        self.assertIn("**输入钟表时间**：1995-08-15 13:00", text)
+        self.assertIn("**出生地**：成都", text)
+        self.assertIn("**时间基准**：真太阳时校正", text)
 
 
 if __name__ == "__main__":

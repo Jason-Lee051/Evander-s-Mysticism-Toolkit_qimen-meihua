@@ -38,6 +38,13 @@ class BaziView(QTextBrowser):
         if r.get('lunar_text'):
             info += f"　{r['lunar_text']}"
         html.append(f"<p style='color:#ccc;'>{info}</p>")
+        if r.get('input_datetime') and r.get('input_datetime') != r.get('datetime'):
+            html.append(f"<p style='color:#aaa;'>输入钟表时间：{r['input_datetime']}"
+                        f"（已按真太阳时校正后用于排盘）</p>")
+        if r.get('birthplace'):
+            html.append(f"<p style='color:#aaa;'>出生地：{r['birthplace']}</p>")
+        if r.get('solar_note'):
+            html.append(f"<p style='color:#aaa;'>{r['solar_note']}</p>")
 
         html.append("<table border='1' cellspacing='0' cellpadding='7' "
                     "style='border-color:#555; width:100%;'>")

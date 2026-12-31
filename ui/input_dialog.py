@@ -6,7 +6,7 @@ from typing import Dict, Any, List, Optional
 from PySide6.QtWidgets import (QDialog, QLineEdit, QComboBox, QDateTimeEdit,
                                QDialogButtonBox, QVBoxLayout, QHBoxLayout,
                                QLabel, QWidget, QTextEdit, QPushButton,
-                               QScrollArea, QGroupBox)
+                               QScrollArea, QGroupBox, QCompleter)
 from PySide6.QtCore import QDateTime, Qt, QTimer, QThread, Signal
 from PySide6.QtGui import QFont
 
@@ -98,6 +98,25 @@ class InputDialog(QDialog):
                 else:
                     # 其他下拉框也可能作为条件字段的控制方（如奇门“起局时间”方式）
                     widget.currentTextChanged.connect(self.update_visibility)
+            elif ftype == 'city':
+                # 可搜索城市下拉：既可下拉选择，也可直接输入城市名/一段话（由主窗口解析）
+                widget = QComboBox()
+                widget.addItems(options or [])
+                widget.setEditable(True)
+                widget.setInsertPolicy(QComboBox.NoInsert)
+                if default:
+                    widget.setCurrentText(default)
+                else:
+                    widget.setCurrentIndex(-1)
+                    widget.lineEdit().clear()
+                widget.lineEdit().setPlaceholderText(
+                    field.get('placeholder', '输入或选择城市，如：北京 / 成都'))
+                completer = QCompleter(options or [], widget)
+                completer.setFilterMode(Qt.MatchContains)
+                completer.setCaseSensitivity(Qt.CaseInsensitive)
+                completer.setCompletionMode(QCompleter.PopupCompletion)
+                widget.setCompleter(completer)
+                widget.currentTextChanged.connect(self.update_visibility)
             elif ftype == 'datetime':
                 widget = QDateTimeEdit()
                 widget.setCalendarPopup(True)
@@ -232,6 +251,10 @@ class InputDialog(QDialog):
             if isinstance(w, QLineEdit):
                 w.setText(val or "")
             elif isinstance(w, QComboBox):
+                if w.isEditable():
+                    # 可搜索城市下拉：允许填入列表之外的文本（后续由城市匹配逻辑解析）
+                    w.setCurrentText(str(val) if val else "")
+                    continue
                 if val and w.count() > 0 and val in [w.itemText(i) for i in range(w.count())]:
                     idx = w.findText(val)
                     if idx >= 0:

@@ -9,7 +9,9 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import datetime
+import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -22,6 +24,8 @@ if ROOT not in sys.path:
 import ui.main_window as mw
 from ui.main_window import MainWindow, QimenWorker
 from ui.input_dialog import InputDialog
+from ui.archive_dialog import ArchiveDialog
+from core.archive import build_archive, save_archive, read_archive, list_archives
 from ui.bazi_view import BaziView
 from ui.qimen_view import QimenView
 from ui.meihua_view import MeihuaView
@@ -312,6 +316,120 @@ class TestUIHandlers(unittest.TestCase):
         })
         self.assertTrue(warn.called)
         self.assertIsNone(self.win.current_result)
+
+
+class TestUIArchive(unittest.TestCase):
+    """本地存档：保存 → 程序内恢复 → 继续追问更新 → 存档列表对话框"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = _app()
+        cls.win = MainWindow()
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mystic_ui_archive_")
+        self._env = mock.patch.dict(os.environ, {"MYSTICISM_ARCHIVE_DIR": self.tmp.name})
+        self._env.start()
+        self.win._show_welcome()
+
+    def tearDown(self):
+        self.win._show_welcome()
+        self._env.stop()
+        self.tmp.cleanup()
+
+    def test_save_and_restore_roundtrip(self):
+        w = self.win
+        w.current_method = "qimen"
+        w.current_matter = "面试"
+        w.current_location = "北京"
+        w.on_pan_finished(pai_pan(datetime.datetime(2024, 6, 21, 10, 0), "面试", "北京"))
+        w.chat_history = [
+            {"role": "assistant", "content": "## 综合评分\n**80 分**\n\n- 用神旺相"},
+            {"role": "user", "content": "那应期呢？"},
+            {"role": "assistant", "content": "约在 **申日** 前后。"},
+        ]
+        for m in w.chat_history:
+            w.chat_panel.append_message(m["role"], m["content"])
+        w.on_save_archive()
+        path = w.current_archive_path
+        self.assertTrue(path and os.path.exists(path))
+        self.assertTrue(os.path.basename(path).startswith("奇门遁甲_"))
+        self.assertEqual(w.save_btn.text(), "💾 更新存档")
+        self.assertIn("存档已保存", w.status_bar.currentMessage())
+
+        w2 = MainWindow()
+        self.assertTrue(w2.load_archive(path))
+        self.assertEqual(w2.current_method, "qimen")
+        self.assertEqual(w2.current_matter, "面试")
+        self.assertEqual(w2.current_location, "北京")
+        self.assertEqual(w2.chat_history, w.chat_history)
+        self.assertEqual(type(w2.result_view).__name__, "QimenView")
+        self.assertEqual(w2.chat_panel.chat_layout.count(), 3)
+        self.assertFalse(w2.save_btn.isHidden())
+        self.assertEqual(w2.save_btn.text(), "💾 更新存档")
+        self.assertIn("已打开存档", w2.status_bar.currentMessage())
+        w2._show_welcome()
+
+    def test_chart_only_save_and_update_overwrites(self):
+        w = self.win
+        w.current_method = "meihua"
+        w.current_matter = "考试"
+        w.current_location = ""
+        res = build_full_gua(8, 6, 2)
+        res.update({"question": "考试", "background": ""})
+        w.on_pan_finished(res)
+        w.on_save_archive()
+        p = w.current_archive_path
+        self.assertEqual(read_archive(p)["chat"], [])
+        with open(p, encoding="utf-8") as f:
+            self.assertIn("尚未进行 AI 分析", f.read())
+
+        # 分析/追问后再保存：覆盖同一文件而不是新建
+        w.chat_history = [{"role": "assistant", "content": "**分析内容**"}]
+        w.on_save_archive()
+        self.assertEqual(w.current_archive_path, p)
+        self.assertEqual(len(list_archives(self.tmp.name)), 1)
+        self.assertEqual(len(read_archive(p)["chat"]), 1)
+        with open(p, encoding="utf-8") as f:
+            self.assertNotIn("尚未进行 AI 分析", f.read())
+
+    def test_archive_dialog_lists_and_selects(self):
+        w = self.win
+        w.current_method = "liuren"
+        w.current_matter = ""
+        w.current_location = ""
+        w.on_pan_finished(qike_by_numbers(4, 12, 9))
+        w.on_save_archive()
+        path = w.current_archive_path
+
+        dlg = ArchiveDialog(None, directory=self.tmp.name)
+        self.assertTrue(dlg.has_items)
+        self.assertEqual(dlg.list.count(), 1)
+        text = dlg.list.item(0).text()
+        self.assertIn("小六壬", text)
+        self.assertIn("未分析", text)
+        dlg._open_selected_in_app()
+        self.assertEqual(dlg.selected_path, path)
+
+        dlg2 = ArchiveDialog(None, directory=os.path.join(self.tmp.name, "空目录"))
+        self.assertFalse(dlg2.has_items)
+        self.assertFalse(dlg2.open_btn.isEnabled())
+        self.assertFalse(dlg2.browser_btn.isEnabled())
+
+    def test_load_invalid_archive_warns(self):
+        bad = os.path.join(self.tmp.name, "bad.html")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("<html><body>不是存档</body></html>")
+        with mock.patch.object(QMessageBox, "warning", return_value=None) as warn:
+            self.assertFalse(self.win.load_archive(bad))
+        self.assertTrue(warn.called)
+
+    def test_load_unknown_method_warns(self):
+        data = build_archive("unknown", {"a": 1}, [], question="x")
+        p = save_archive(data, directory=self.tmp.name)
+        with mock.patch.object(QMessageBox, "warning", return_value=None) as warn:
+            self.assertFalse(self.win.load_archive(p))
+        self.assertTrue(warn.called)
 
 
 if __name__ == "__main__":

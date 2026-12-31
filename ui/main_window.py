@@ -4,11 +4,12 @@
 """
 import sys
 import time
+from pathlib import Path
 from PySide6.QtWidgets import (QMainWindow, QLabel, QMenuBar, QStatusBar,
                                QVBoxLayout, QHBoxLayout, QWidget, QPushButton,
                                QApplication, QSplitter, QTextEdit, QMessageBox,
                                QScrollArea, QLineEdit, QFrame, QTextBrowser,
-                               QSizePolicy)
+                               QSizePolicy, QDialog)
 from PySide6.QtGui import (QAction, QTextCursor, QFont, QColor, QTextDocument,
                            QTextCharFormat)
 from PySide6.QtCore import Qt, QThread, Signal, QTimer
@@ -47,6 +48,8 @@ from core.llm.analyzer import (
 
 from .input_dialog import InputDialog
 from .api_settings_dialog import ApiSettingsDialog
+from .archive_dialog import ArchiveDialog
+from core.archive import build_archive, save_archive, read_archive
 
 
 # ---------- 工作线程 ----------
@@ -453,6 +456,7 @@ class MainWindow(QMainWindow):
         self.current_matter = ""
         self.current_location = ""
         self.chat_history = []              # [{"role":..., "content":...}]
+        self.current_archive_path = None    # 当前会话已保存的存档路径（再次保存时覆盖更新）
 
         # 菜单栏（隐藏，因为欢迎界面已有按钮）
         menubar = self.menuBar()
@@ -548,6 +552,12 @@ class MainWindow(QMainWindow):
         btn_bazi.clicked.connect(self.on_bazi_start)
         welcome_layout.addWidget(btn_bazi, alignment=Qt.AlignCenter)
 
+        btn_archive = QPushButton("📂 存档记录")
+        btn_archive.setFixedSize(200, 60)
+        btn_archive.setFont(QFont("SimHei", 14))
+        btn_archive.clicked.connect(self.on_archive_open)
+        welcome_layout.addWidget(btn_archive, alignment=Qt.AlignCenter)
+
         btn_settings = QPushButton("⚙️ LLM 设置")
         btn_settings.setFixedSize(200, 60)
         btn_settings.setFont(QFont("SimHei", 14))
@@ -570,6 +580,18 @@ class MainWindow(QMainWindow):
             "QPushButton:disabled { background: #555; }"
         )
         self.bottom_btn_layout.addWidget(self.analyze_button)
+
+        self.save_btn = QPushButton("💾 保存存档")
+        self.save_btn.setVisible(False)
+        self.save_btn.clicked.connect(self.on_save_archive)
+        self.save_btn.setToolTip("把当前盘面、AI 分析和追问记录保存为本地 HTML 档案（浏览器可直接打开）")
+        self.save_btn.setStyleSheet(
+            "QPushButton { background: #6d4c41; color: white; "
+            "border: none; border-radius: 4px; padding: 6px 20px; font-size: 13px; font-weight: bold; }"
+            "QPushButton:pressed { background: #4e342e; }"
+            "QPushButton:disabled { background: #555; }"
+        )
+        self.bottom_btn_layout.addWidget(self.save_btn)
 
         self.return_btn = QPushButton("🏠 返回主菜单")
         self.return_btn.setVisible(False)
@@ -959,6 +981,9 @@ class MainWindow(QMainWindow):
         self.worker = None
         self._set_nav_actions_enabled(True)
         self.current_result = result
+        self.current_archive_path = None       # 新盘面：重置存档路径（重新保存会新建文件）
+        self.save_btn.setText("💾 保存存档")
+        self.save_btn.setToolTip("把当前盘面、AI 分析和追问记录保存为本地 HTML 档案（浏览器可直接打开）")
         self.status_bar.showMessage("排盘/起卦完成")
 
         try:
@@ -1004,6 +1029,7 @@ class MainWindow(QMainWindow):
 
         self.analyze_button.setVisible(True)
         self.return_btn.setVisible(True)
+        self.save_btn.setVisible(True)
 
     def on_pan_error(self, error_msg):
         self.worker = None
@@ -1227,12 +1253,82 @@ class MainWindow(QMainWindow):
         self.current_result = None
         self.current_matter = ""
         self.current_location = ""
+        self.current_archive_path = None
+        self.save_btn.setText("💾 保存存档")
         # 清除主区域（保留 welcome_widget 和 bottom_btn_layout）
         self._clear_central_layout()
         self.welcome_widget.setVisible(True)
         self.analyze_button.setVisible(False)
         self.return_btn.setVisible(False)
+        self.save_btn.setVisible(False)
         self.status_bar.showMessage("就绪")
+
+    # ---------- 本地存档 ----------
+    def on_save_archive(self):
+        """保存/更新当前会话存档（盘面 + AI 分析 + 追问记录 -> 单个 HTML 文件）"""
+        if self.current_result is None or self.current_method is None:
+            return
+        try:
+            data = build_archive(self.current_method, self.current_result, self.chat_history,
+                                 question=self.current_matter, background=self.current_location)
+            path = save_archive(data, path=self.current_archive_path)
+        except Exception as e:
+            QMessageBox.warning(self, "保存失败", f"存档保存失败：\n{e}")
+            return
+        self.current_archive_path = str(path)
+        self.save_btn.setText("💾 更新存档")
+        self.save_btn.setToolTip(f"当前存档：{path}\n再次保存会更新该文件；浏览器可直接打开")
+        self.status_bar.showMessage(
+            f"💾 存档已保存：{path}（浏览器可直接打开；在「📂 存档记录」中可重新打开）", 12000)
+
+    def load_archive(self, path) -> bool:
+        """从 HTML 存档恢复会话（盘面 + 对话历史），可继续追问"""
+        try:
+            data = read_archive(path)
+        except Exception as e:
+            QMessageBox.warning(self, "打开失败", f"无法读取存档：\n{e}")
+            return False
+
+        meta = data.get("meta") or {}
+        method = meta.get("method")
+        if method not in ("qimen", "meihua", "tarot", "liuren", "bazi"):
+            QMessageBox.warning(self, "打开失败", f"存档中的术数类型无法识别：{method}")
+            return False
+
+        self.welcome_widget.setVisible(False)
+        self.current_method = method
+        self.current_result = data.get("result")
+        self.current_matter = meta.get("question", "") or ""
+        self.current_location = meta.get("background", "") or ""
+        self.chat_history = [
+            {"role": m.get("role"), "content": m.get("content", "") or ""}
+            for m in (data.get("chat") or [])
+            if m.get("role") in ("user", "assistant")
+        ]
+        try:
+            self._build_result_view(self.current_result)
+        except Exception as e:
+            import traceback
+            detail = traceback.format_exc().splitlines()[-1]
+            QMessageBox.warning(self, "打开失败", f"存档盘面渲染失败：{e}\n\n{detail}")
+            self._show_welcome()
+            return False
+
+        if self.chat_panel is not None:
+            for m in self.chat_history:
+                self.chat_panel.append_message(m["role"], m["content"])
+
+        self.current_archive_path = str(path)
+        self.save_btn.setText("💾 更新存档")
+        self.save_btn.setToolTip(f"当前存档：{path}\n再次保存会更新该文件；浏览器可直接打开")
+        self.status_bar.showMessage(f"已打开存档：{Path(path).name}（可继续追问）")
+        return True
+
+    def on_archive_open(self):
+        """欢迎页「📂 存档记录」：浏览本地存档并选择在程序中打开"""
+        dlg = ArchiveDialog(self)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_path:
+            self.load_archive(dlg.selected_path)
 
     # ---------- 辅助 ----------
     def _set_nav_actions_enabled(self, enabled: bool):

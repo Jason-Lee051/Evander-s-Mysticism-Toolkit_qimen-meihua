@@ -10,6 +10,9 @@ PyInstaller 打包后：
 import os
 import sys
 
+# 应用版本号（用于存档元信息/关于信息，与 GitHub Release tag 保持一致）
+APP_VERSION = "3.3.0"
+
 
 def is_frozen() -> bool:
     """是否运行在 PyInstaller 打包环境中"""

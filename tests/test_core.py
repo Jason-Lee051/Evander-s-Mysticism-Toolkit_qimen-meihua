@@ -8,11 +8,17 @@ tests/test_core.py — 核心算法回归测试（仅依赖标准库 unittest + 
 import datetime
 import os
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
+
+from core.archive import (
+    build_archive, save_archive, read_archive, list_archives,
+    default_filename, md_to_html,
+)
 
 from core.qimen.calendar import solar_terms_covering, find_ju_and_dun
 from core.qimen.paipan import pai_pan
@@ -628,6 +634,131 @@ class TestSolarIntegration(unittest.TestCase):
         text = format_liuren_result(corr)
         self.assertIn("**时间基准**：真太阳时校正", text)
         self.assertIn("**输入钟表时间**：1995-08-15 13:00", text)
+
+
+# ---------- 本地存档（HTML + 内嵌 JSON） ----------
+class TestArchive(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(prefix="mystic_archive_")
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _samples(self):
+        dt = datetime.datetime(1995, 8, 15, 10, 30)
+        return {
+            "qimen": pai_pan(datetime.datetime(2024, 6, 21, 10, 0), "面试", "北京"),
+            "meihua": build_full_gua(8, 6, 2, dt=datetime.datetime(2024, 2, 10, 12, 0)),
+            "tarot": draw_spread("二选一"),
+            "liuren": qike_by_numbers(4, 12, 9),
+            "bazi": bazi_paipan(dt, "男"),
+        }
+
+    def test_roundtrip_all_methods(self):
+        chat = [
+            {"role": "assistant", "content": "## 综合评分\n**82 分**\n\n- 要点一\n\n| 项 | 值 |\n| --- | --- |\n| 宫 | 吉 |"},
+            {"role": "user", "content": "那应期呢？"},
+            {"role": "assistant", "content": "约在 **申日**。"},
+        ]
+        for method, result in self._samples().items():
+            data = build_archive(method, result, chat, question="测试事项", background="背景")
+            path = save_archive(data, directory=self.dir)
+            self.assertEqual(path.suffix, ".html")
+            self.assertTrue(path.exists())
+            loaded = read_archive(path)
+            self.assertEqual(loaded["meta"]["method"], method)
+            self.assertEqual(loaded["meta"]["question"], "测试事项")
+            self.assertEqual(loaded["result"], result, msg=method)   # JSON 往返后数据一致
+            self.assertEqual(loaded["chat"], chat)
+            html = path.read_text(encoding="utf-8")
+            self.assertIn("divination-archive", html)
+            self.assertIn("测试事项", html)
+            self.assertIn("综合评分", html)
+            self.assertIn("<table>", html)
+
+    def test_script_injection_is_escaped(self):
+        evil = "</script><script>alert(1)</script><img src=x onerror=alert(2)>"
+        data = build_archive("liuren", qike_by_numbers(4, 12, 9),
+                             [{"role": "user", "content": evil},
+                              {"role": "assistant", "content": "<b>不应作为HTML解析</b>"}],
+                             question="<i>事项</i>", background=evil)
+        path = save_archive(data, directory=self.dir)
+        html = path.read_text(encoding="utf-8")
+        self.assertNotIn("<script>alert(1)", html)
+        self.assertNotIn("<img src=x", html)
+        self.assertNotIn("<i>事项</i>", html)
+        self.assertIn("&lt;i&gt;事项&lt;/i&gt;", html)
+        loaded = read_archive(path)
+        self.assertEqual(loaded["chat"][0]["content"], evil)
+        self.assertEqual(loaded["meta"]["question"], "<i>事项</i>")
+
+    def test_filename_sanitize_and_update(self):
+        name = default_filename("qimen", "2026-01-02 03:04:05", '面试/求职?会不会*成功')
+        self.assertTrue(name.startswith("奇门遁甲_20260102-030405_"))
+        self.assertTrue(name.endswith(".html"))
+        for bad in '\\/:*?"<>| ':
+            self.assertNotIn(bad, name)
+
+        data = build_archive("qimen", pai_pan(datetime.datetime(2024, 6, 21, 10, 0), "面试", "北京"),
+                             [{"role": "assistant", "content": "初版分析"}],
+                             question="面试", background="北京",
+                             saved_at="2026-01-02 03:04:05")
+        p = save_archive(data, directory=self.dir)
+        first_created = read_archive(p)["meta"]["created_at"]
+
+        data2 = build_archive("qimen", data["result"],
+                              data["chat"] + [{"role": "user", "content": "追问"},
+                                              {"role": "assistant", "content": "答复"}],
+                              question="面试", background="北京",
+                              saved_at="2026-01-02 03:05:00")
+        p2 = save_archive(data2, path=p)
+        self.assertEqual(p2, p)
+        self.assertEqual(len(list_archives(self.dir)), 1)
+        loaded = read_archive(p)
+        self.assertEqual(len(loaded["chat"]), 3)
+        self.assertEqual(loaded["meta"]["created_at"], first_created)
+        self.assertEqual(loaded["meta"]["saved_at"], "2026-01-02 03:05:00")
+
+    def test_duplicate_name_gets_suffix(self):
+        data = build_archive("liuren", qike_by_numbers(1, 2, 3), [], question="同一秒",
+                             saved_at="2026-01-02 03:04:05")
+        p1 = save_archive(data, directory=self.dir)
+        p2 = save_archive(data, directory=self.dir)
+        self.assertNotEqual(p1, p2)
+        self.assertTrue(p2.name.endswith("_2.html"))
+
+    def test_list_sorted_and_skip_invalid(self):
+        for i, (m, q, ts) in enumerate([("qimen", "旧", "2026-01-01 10:00:00"),
+                                        ("bazi", "新", "2026-02-01 10:00:00")]):
+            data = build_archive(m, self._samples()[m], [], question=q, saved_at=ts)
+            save_archive(data, directory=self.dir)
+        with open(os.path.join(self.dir, "junk.html"), "w", encoding="utf-8") as f:
+            f.write("<html><body>不是存档</body></html>")
+        items = list_archives(self.dir)
+        self.assertEqual([meta["question"] for _, meta in items], ["新", "旧"])
+        self.assertEqual(list_archives(os.path.join(self.dir, "不存在")), [])
+
+    def test_invalid_archive_raises(self):
+        bad = os.path.join(self.dir, "bad.html")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("<html>no data</html>")
+        with self.assertRaises(ValueError):
+            read_archive(bad)
+
+    def test_markdown_basics(self):
+        html = md_to_html("## 小标题\n**重点** 与 `code`\n\n- a\n- b\n\n1. 一\n2. 二\n\n"
+                          "| 列1 | 列2 |\n| --- | --- |\n| x | y |\n\n> 引用\n\n---\n")
+        self.assertIn("小标题", html)
+        self.assertIn("<strong>重点</strong>", html)
+        self.assertIn("<code>code</code>", html)
+        self.assertIn("<li>a</li>", html)
+        self.assertIn("<ol>", html)
+        self.assertIn("<table>", html)
+        self.assertIn("<th>列1</th>", html)
+        self.assertIn("<blockquote>引用</blockquote>", html)
+        self.assertIn("<hr>", html)
+        self.assertIn("&lt;script&gt;", md_to_html("<script>alert(1)</script>"))
 
 
 if __name__ == "__main__":
